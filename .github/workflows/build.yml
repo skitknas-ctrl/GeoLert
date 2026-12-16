@@ -24,7 +24,7 @@ jobs:
       - name: Build APK (foss)
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon -PbuildNumber=${{ github.run_number }} testFossReleaseUnitTest assembleFossRelease
+          ./gradlew --no-daemon -PbuildNumber=${{ github.run_number }} testFossDebugUnitTest assembleFossRelease
           cp app/build/outputs/apk/foss/release/app-foss-release.apk GeoLert.apk
 
       - uses: actions/upload-artifact@v4
