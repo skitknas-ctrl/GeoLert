@@ -58,6 +58,10 @@ public class MonitorService extends Service {
     private long movingUntil;
     private long lastExtraCheck;
     private long lastFixAt;
+    private Location lastFix;
+    /** Distance to the nearest zone edge and the speed at the latest fix. */
+    private double lastNearest = Double.MAX_VALUE;
+    private double lastSpeed = -1;
 
     private SensorManager sensors;
     private Sensor motionSensor;
@@ -69,7 +73,7 @@ public class MonitorService extends Service {
     private final TriggerEventListener motionListener = new TriggerEventListener() {
         @Override
         public void onTrigger(TriggerEvent event) {
-            checkNow();
+            wakeUp();
             // One-shot sensor: arm it again
             if (sensors != null && motionSensor != null) sensors.requestTriggerSensor(this, motionSensor);
         }
@@ -79,7 +83,7 @@ public class MonitorService extends Service {
         @Override
         public void onLost(Network network) {
             // Left the (home) Wi-Fi: probably on the move
-            handler.post(MonitorService.this::checkNow);
+            handler.post(MonitorService.this::wakeUp);
         }
     };
 
@@ -213,7 +217,8 @@ public class MonitorService extends Service {
         }
         startWatchers();
         if (requestedIntervalMs == 0) {
-            // First start: begin with the ceiling, then adapt after the first fix
+            // First start: watch closely for a while, then adapt after the first fixes
+            movingUntil = SystemClock.elapsedRealtime() + ZoneLogic.MOTION_PROBE_MS;
             requestUpdates(settings.getCheckIntervalMin() * 60_000L);
         }
         checkNow();
@@ -243,6 +248,10 @@ public class MonitorService extends Service {
         if (lm != null) lm.removeUpdates(locationListener);
         requestedIntervalMs = 0;
         requestedProvider = null;
+        anchor = null;
+        lastFix = null;
+        lastNearest = Double.MAX_VALUE;
+        lastSpeed = -1;
         if (sensors != null && motionSensor != null) sensors.cancelTriggerSensor(motionListener, motionSensor);
         sensors = null;
         motionSensor = null;
@@ -279,6 +288,42 @@ public class MonitorService extends Service {
         }
     }
 
+    /**
+     * Movement detected or Wi-Fi lost: leave the rest, check now and watch closely for a
+     * while. Without a real 100 m step the watching goes back to rest.
+     */
+    private void wakeUp() {
+        if (requestedIntervalMs == 0) return;   // not watching
+        long now = SystemClock.elapsedRealtime();
+        movingUntil = Math.max(movingUntil, now + ZoneLogic.MOTION_PROBE_MS);
+        // Tighten the interval right away, in case the extra check gives no position
+        retune(now);
+        checkNow();
+        updateMonitorText(activeAlarms().size());
+    }
+
+    /** Asks for the interval that fits the latest known distance, speed and moving state. */
+    private void retune(long now) {
+        long ceiling = settings.getCheckIntervalMin() * 60_000L;
+        long next = ZoneLogic.nextIntervalMs(ceiling, lastNearest, now < movingUntil, lastSpeed,
+                motionSensor != null);
+        boolean providerChanged = requestedProvider == null || !requestedProvider.equals(pickProvider(next));
+        // Re-request only on a real change, to avoid churning the location provider
+        if (providerChanged || requestedIntervalMs == 0
+                || next < requestedIntervalMs * 0.8 || next > requestedIntervalMs * 1.25) {
+            requestUpdates(next);
+        }
+    }
+
+    /** Speed in m/s from the fix itself or from the step since the previous fix; negative if unknown. */
+    private static double speedOf(Location loc, Location prev) {
+        if (loc.hasSpeed()) return loc.getSpeed();
+        if (prev == null) return -1;
+        double dt = (loc.getElapsedRealtimeNanos() - prev.getElapsedRealtimeNanos()) / 1e9;
+        if (dt < 5 || dt > 600) return -1;
+        return prev.distanceTo(loc) / dt;
+    }
+
     /** An extra, immediate position check (movement detected, Wi-Fi lost, alarm changed). */
     private void checkNow() {
         long now = SystemClock.elapsedRealtime();
@@ -298,16 +343,22 @@ public class MonitorService extends Service {
         long now = SystemClock.elapsedRealtime();
         lastFixAt = now;
 
-        // Moving mode: more than 100 m from the anchor point
+        double accuracy = loc.hasAccuracy() ? loc.getAccuracy() : 0;
+
+        // Moving mode: more than 100 m from the anchor point. Vague fixes must not look
+        // like movement, so their uncertainty (at most 200 m) is added to the limit.
         if (anchor == null) {
             anchor = loc;
-        } else if (anchor.distanceTo(loc) > ZoneLogic.MOVING_DISTANCE_M) {
-            anchor = loc;
-            movingUntil = now + ZoneLogic.MOVING_HOLD_MS;
+        } else {
+            double slack = Math.min(200, accuracy + (anchor.hasAccuracy() ? anchor.getAccuracy() : 0));
+            if (anchor.distanceTo(loc) > ZoneLogic.MOVING_DISTANCE_M + slack) {
+                anchor = loc;
+                movingUntil = Math.max(movingUntil, now + ZoneLogic.MOVING_HOLD_MS);
+            }
         }
-        boolean moving = now < movingUntil;
+        lastSpeed = speedOf(loc, lastFix);
+        lastFix = loc;
 
-        double accuracy = loc.hasAccuracy() ? loc.getAccuracy() : 0;
         double nearest = Double.MAX_VALUE;
         List<Alarm> active = activeAlarms();
         for (Alarm a : active) {
@@ -330,14 +381,8 @@ public class MonitorService extends Service {
             return;
         }
 
-        long ceiling = settings.getCheckIntervalMin() * 60_000L;
-        long next = ZoneLogic.nextIntervalMs(ceiling, nearest, moving);
-        boolean providerChanged = requestedProvider == null || !requestedProvider.equals(pickProvider(next));
-        // Re-request only on a real change, to avoid churning the location provider
-        if (providerChanged || requestedIntervalMs == 0
-                || next < requestedIntervalMs * 0.8 || next > requestedIntervalMs * 1.25) {
-            requestUpdates(next);
-        }
+        lastNearest = nearest;
+        retune(now);
         updateMonitorText(active.size());
     }
 

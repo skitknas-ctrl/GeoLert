@@ -58,12 +58,13 @@ Android does not check the position on its own schedule; it only does so when an
 
 ### Interval rules
 - **Ceiling:** never longer than the user setting "Check position at least every…".
-- **Distance to nearest boundary:** the interval is shortened based on how far away the nearest relevant zone boundary is, assuming a high maximum speed (about 35 m/s ≈ 126 km/h). Far from all zones means rare checks; close to a zone means frequent checks.
-- **Movement:** if the phone has moved more than 100 m since the last check, the interval drops to 30 seconds. Moving mode lasts until no 100 m step has been seen for 3 minutes.
+- **Rest:** while the phone lies still, the position is only checked at the ceiling interval, however close a zone is. A movement trigger (below) ends the rest: the position is checked at once and then closely for 90 seconds. If no 100 m step is seen in that time, the phone rests again. (On a phone without a significant-motion sensor there is no rest; a still phone is then checked by distance, as when moving, at the top speed.)
+- **Movement:** if the phone has moved more than 100 m since an earlier check (plus the uncertainty of the two fixes, at most 200 m), the interval is at most 30 seconds. Moving mode lasts until no 100 m step has been seen for 3 minutes.
+- **Distance to nearest boundary:** while moving, the interval is shortened based on how far away the nearest relevant zone boundary is and how fast the phone could get there: four times the measured speed, at least 10 m/s (36 km/h) and at most 35 m/s (126 km/h). Unknown speed counts as 35 m/s.
 - **Floor:** never more often than every 30 seconds, except within 500 m of a zone boundary, where the floor is 10 seconds (at 50 km/h a bus covers 420 m in 30 s).
 - **Accuracy:** a position fix whose accuracy is worse than an alarm's radius is not used to decide that alarm.
 
-### Movement triggers (extra position check)
+### Movement triggers (end the rest, extra position check)
 - Significant-motion sensor (built into Android, no Google services needed).
 - Wi-Fi disconnects (for example leaving the home network).
 - Later, in the Play version: Activity Recognition (walking, cycling, in vehicle).
